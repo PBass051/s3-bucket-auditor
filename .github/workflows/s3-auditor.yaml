@@ -1,8 +1,9 @@
 name: S3 Auditor using CLI
 
 on:
-  branches:
-    - main
+  push:
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
