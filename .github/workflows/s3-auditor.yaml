@@ -1,0 +1,27 @@
+name: S3 Auditor using CLI
+
+on:
+  branches:
+    - main
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  ACCOUNT_ID: ${{ vars.ACCOUNT_ID }}
+
+jobs:
+  s3-auditor:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::${{ env.ACCOUNT_ID }}:role/gh-actions-s3-bucket-auditor
+          aws-region: us-east-1
+
