@@ -12,6 +12,7 @@ permissions:
 
 env:
   ACCOUNT_ID: ${{ vars.ACCOUNT_ID }}
+  
 
 jobs:
   s3-auditor:
@@ -21,8 +22,32 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Configure AWS credentials via OIDC
+        id: configure-credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: arn:aws:iam::${{ env.ACCOUNT_ID }}:role/gh-actions-s3-bucket-auditor
           aws-region: us-east-1
+        continue-on-error: true
+
+      - name: Notify if fails
+        if: steps.configure-credentials.outcome == 'failure'
+        uses: slackapi/slack-github-action@45a88b9581bfab2566dc881e2cd66d334e621e2c
+        with:
+          webhook: ${{ secrets.SLACK_WEBHOOK_URL }}
+          webhook-type: incoming-webhook
+          payload: '{"text": "OIDC assume role failed"}'
+
+      - name: Notify Success
+        if: steps.configure-credentials.outcome == 'success'
+        uses: slackapi/slack-github-action@45a88b9581bfab2566dc881e2cd66d334e621e2c
+        with:
+          webhook: ${{ secrets.SLACK_WEBHOOK_URL }}
+          webhook-type: incoming-webhook
+          payload: '{"text": "OIDC assume role successful"}'
+
+      - name: Fail job if credentials were not configured
+        if: steps.configure-credentials.outcome == 'failure'
+        run: exit 1
+
+        
 
