@@ -1,53 +1,113 @@
-name: S3 Auditor using CLI
+name: S3 Auditor
 
 on:
-  push:
-    branches:
-      - main
-  workflow_dispatch:
+  schedule:
+    - cron: "0 8 * * 1"
+  workflow_dispatch: {}
 
 permissions:
   id-token: write
   contents: read
 
-env:
-  ACCOUNT_ID: ${{ vars.ACCOUNT_ID }}
-  
-
 jobs:
-  s3-auditor:
-    runs-on: ubuntu-24.04
+  audit-s3:
+    runs-on: ubuntu-latest
     steps:
-      - name: Checkout code
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Configure AWS credentials via OIDC
-        id: configure-credentials
-        uses: aws-actions/configure-aws-credentials@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
-          role-to-assume: arn:aws:iam::${{ env.ACCOUNT_ID }}:role/gh-actions-s3-bucket-auditor
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: python -m pip install --upgrade pip && pip install boto3
+
+      - name: Configure OIDC credentials
+        uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          role-to-assume: ${{ secrets.AWS_AUDIT_ROLE_ARN }}
           aws-region: us-east-1
+
+      - name: Run S3 auditor script
+        id: run_audit
         continue-on-error: true
+        run: |
+          mkdir -p reports
+          chmod +x ./scripts/s3-auditor.py
+          REPORT_FILE="reports/report-$(date -u +%Y-%m-%d).json"
+          ./scripts/s3-auditor.py > "$REPORT_FILE"
+          echo "REPORT_FILE=$REPORT_FILE" >> "$GITHUB_ENV"
 
-      - name: Notify if fails
-        if: steps.configure-credentials.outcome == 'failure'
+      - name: Render job summary from JSON report
+        run: |
+          python - <<'EOF'
+          import json
+          import os
+
+          with open(os.environ["REPORT_FILE"], "r", encoding="utf-8") as f:
+              report = json.load(f)
+
+          summary = report.get("summary", {})
+          passed = report.get("passed", False)
+          fatal_error = report.get("fatal_error")
+          buckets = report.get("buckets", [])
+
+          lines = [
+              "## S3 Compliance Audit Report",
+              "",
+              f"**Status:** {'PASSED' if passed else 'FAILED'}",
+              "",
+              "| Total | Compliant | Non-Compliant | Errors |",
+              "| :--- | :--- | :--- | :--- |",
+              f"| {summary.get('total', 0)} | {summary.get('compliant', 0)} | {summary.get('non_compliant', 0)} | {summary.get('errors', 0)} |",
+              "",
+          ]
+
+          if fatal_error:
+              lines.extend(["### Fatal Error", f"```\n{fatal_error}\n```", ""])
+
+          non_compliant = [b for b in buckets if not b.get("compliant")]
+          if non_compliant:
+              lines.extend([
+                  "### Buckets Needing Attention",
+                  "",
+                  "| Bucket | Versioning | Encryption | Public Access Block | Errors |",
+                  "| :--- | :--- | :--- | :--- | :--- |",
+              ])
+              for b in non_compliant:
+                  errs = "; ".join(b.get("errors", [])) or "-"
+                  lines.append(
+                      f"| `{b['name']}` | {b['versioning']} | {b['encryption']} | {b['public_access_block']} | {errs} |"
+                  )
+              lines.append("")
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as out:
+                  out.write("\n".join(lines))
+          EOF
+
+      - name: Upload JSON audit report artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: s3-audit-report
+          path: ${{ env.REPORT_FILE }}
+          retention-days: 30
+
+      - name: Notify Slack on audit failure
+        if: steps.run_audit.outcome == 'failure'
         uses: slackapi/slack-github-action@45a88b9581bfab2566dc881e2cd66d334e621e2c
         with:
           webhook: ${{ secrets.SLACK_WEBHOOK_URL }}
           webhook-type: incoming-webhook
-          payload: '{"text": "OIDC assume role failed"}'
+          payload: '{"text": "Weekly S3 Audit Failed. Check the GitHub Actions summary and report artifact for details."}'
 
-      - name: Notify Success
-        if: steps.configure-credentials.outcome == 'success'
-        uses: slackapi/slack-github-action@45a88b9581bfab2566dc881e2cd66d334e621e2c
-        with:
-          webhook: ${{ secrets.SLACK_WEBHOOK_URL }}
-          webhook-type: incoming-webhook
-          payload: '{"text": "OIDC assume role successful"}'
+      - name: Fail workflow if audit did not pass
+        if: steps.run_audit.outcome == 'failure'
+        run: |
+          echo "S3 compliance check failed. See the job summary and uploaded report artifact."
+          exit 1
 
-      - name: Fail job if credentials were not configured
-        if: steps.configure-credentials.outcome == 'failure'
-        run: exit 1
-
-        
 
