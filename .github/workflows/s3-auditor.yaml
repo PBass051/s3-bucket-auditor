@@ -34,11 +34,21 @@ jobs:
         id: run_audit
         continue-on-error: true
         run: |
+          set -u
           mkdir -p reports
-          chmod +x ./scripts/s3-auditor.py
           REPORT_FILE="reports/report-$(date -u +%Y-%m-%d).json"
-          ./scripts/s3-auditor.py > "$REPORT_FILE"
           echo "REPORT_FILE=$REPORT_FILE" >> "$GITHUB_ENV"
+          set +e
+          python3 ./scripts/s3-auditor.py > "$REPORT_FILE" 2> reports/auditor.err
+          RC=$?
+          set -e
+          echo "s3-auditor exit code: $RC"
+          if [ -s reports/auditor.err ]; then
+            echo "::group::s3-auditor stderr"
+            cat reports/auditor.err
+            echo "::endgroup::"
+          fi
+          exit "$RC"
 
       - name: Render job summary from JSON report
         run: |
