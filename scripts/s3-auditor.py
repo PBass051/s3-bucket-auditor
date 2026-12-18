@@ -122,7 +122,7 @@ def audit_buckets(s3_client) -> dict:
 
 def main() -> int:
     # 1. Start session
-    session = boto3.Session(profile_name="pietrocorp-management")
+    session = boto3.Session()
     s3 = session.client("s3")
 
     # 2. Main login
